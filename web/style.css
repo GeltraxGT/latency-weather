@@ -57,3 +57,5 @@ footer{color:var(--muted);padding-bottom:40px;font-size:.92rem}
   .spinner{animation:none}
   *{transition:none!important}
 }
+
+.loading[hidden]{display:none}
