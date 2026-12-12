@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Latency Weather — in-browser simulation</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <p class="eyebrow">Latency Weather</p>
+  <h1>Internet weather, forecast before you route.</h1>
+  <p class="lede">Link latency is modelled as fronts and storms drifting over a network map.
+  A forecaster predicts congestion from noisy samples; routing can react to the last
+  observation or plan around the forecast.</p>
+  <p class="badge" role="note"><strong>Simulation:</strong> synthetic weather, generated entirely
+  in your browser. No real network is measured, and no benchmark claim is made here —
+  the numbers below are this miniature model's own live output.</p>
+</header>
+
+<main>
+  <section class="map-card" aria-labelledby="map-heading">
+    <div class="map-head">
+      <h2 id="map-heading">Weather map</h2>
+      <p id="clock" aria-live="off">t = 0 s</p>
+    </div>
+
+    <div id="loading" class="loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Building synthetic weather systems…</span>
+    </div>
+
+    <canvas id="map" width="900" height="620" tabindex="0" hidden
+      aria-label="Canvas map of 12 nodes. Links are coloured by latency; the same status is listed in words in the link table below. Use space to play or pause, arrow keys to step, and bracket keys to change the selected link."></canvas>
+
+    <div class="controls" aria-label="Simulation controls">
+      <button id="play" type="button" aria-pressed="false">Play</button>
+      <button id="step" type="button">Step +10s</button>
+      <button id="reset" type="button">Reset</button>
+      <label>Speed
+        <select id="speed">
+          <option value="0.5">0.5×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+          <option value="4">4×</option>
+        </select>
+      </label>
+      <label>Source
+        <select id="src"></select>
+      </label>
+      <label>Destination
+        <select id="dst"></select>
+      </label>
+    </div>
+    <p class="hint">Keyboard: <kbd>Space</kbd> play/pause · <kbd>→</kbd> step · <kbd>[</kbd> / <kbd>]</kbd>
+    select link · <kbd>R</kbd> reset. Colour is never the only signal — every status is also in words.</p>
+
+    <ul class="legend" aria-label="Latency legend">
+      <li><span class="swatch calm"></span> Calm — under 25 ms</li>
+      <li><span class="swatch breezy"></span> Breezy — 25–60 ms</li>
+      <li><span class="swatch rough"></span> Rough — 60–120 ms</li>
+      <li><span class="swatch stormy"></span> Stormy — over 120 ms</li>
+      <li><span class="swatch reactive"></span> Reactive route (last observed)</li>
+      <li><span class="swatch forecast"></span> Forecast route (+60 s)</li>
+    </ul>
+  </section>
+
+  <section class="panel" aria-labelledby="panel-heading">
+    <h2 id="panel-heading">Forecast vs actual</h2>
+    <label>Selected link
+      <select id="link-select"></select>
+    </label>
+    <dl id="readout" aria-live="polite"></dl>
+    <canvas id="chart" width="520" height="220" tabindex="0"
+      aria-label="Chart of selected link: actual latency history, noisy observations, and the forecast issued 60 seconds ago compared with what actually happened. The same values are in the readout above."></canvas>
+    <p class="note">Method, honestly: the forecaster sees only noisy samples (never the true
+    weather systems). It fits a least-squares trend over recent samples, damps it by horizon,
+    and blends toward the link's long-run mean. Sometimes that beats persistence
+    (“tomorrow = today”); sometimes it does not. The readout shows both errors as they happen.</p>
+
+    <h3>Routes right now</h3>
+    <dl id="routes" aria-live="polite"></dl>
+  </section>
+
+  <section class="table-card" aria-labelledby="table-heading">
+    <h2 id="table-heading">Every link, in words</h2>
+    <table>
+      <thead><tr><th>Link</th><th>Latency now</th><th>Status</th><th>Forecast +60 s</th></tr></thead>
+      <tbody id="link-rows"></tbody>
+    </table>
+  </section>
+</main>
+
+<footer>
+  <p>Synthetic simulation mirroring the CONTRACT model in miniature: Gaussian weather systems,
+  <code>intensity × envelope × exp(−(d/radius)²)</code>, ramp-up over the first 20% of a system's
+  life and decay over the last 30%. Real scoring lives in the Python core and its benchmark —
+  not in this page.</p>
+</footer>
+<script src="weather.js"></script>
+</body>
+</html>
