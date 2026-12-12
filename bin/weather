@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Latency Weather CLI.
+
+Commands:
+  demo      Short printed forecast + reactive/forecast route comparison.
+  bench     Run latencyweather.sim.run_benchmark, write bench/results.json,
+            print a results table.
+  forecast  Print the current map forecast (per SPEC.md forecast format).
+
+Exit codes: 0 success, 2 usage error, 1 runtime error (including the
+latencyweather core not being available yet).
+
+The core package is imported lazily, inside each command, so `--help` and
+usage errors work before Slice A (the core) is merged. All weather is
+synthetic; see SPEC.md.
+"""
+
+import argparse
+import json
+import random
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+METHOD = "damped-trend-v1"
+
+
+class CoreUnavailable(Exception):
+    """Raised when the latencyweather core package cannot be imported."""
+
+
+def _load_core():
+    """Import the core lazily; raise CoreUnavailable with a clear message."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    try:
+        from latencyweather import forecast as forecast_mod
+        from latencyweather import routing, sim, weather
+    except ImportError as exc:
+        raise CoreUnavailable(
+            "latencyweather core is not available "
+            f"({exc}). The core package (Slice A) may not be merged yet; "
+            "this CLI codes against CONTRACT.md and will work once it lands."
+        ) from exc
+    return weather, forecast_mod, routing, sim
+
+
+def _observed_forecaster(weather, forecast_mod, seed, observe_until=50.0, step=10.0):
+    """Build a scenario and a forecaster fed with noisy samples up to a time.
+
+    Returns (scenario, forecaster, rng, t_now, last_observed) where
+    last_observed maps link id -> our own latest noisy sample (the reactive
+    router's weights; the forecaster keeps its own history internally).
+    """
+    scenario = weather.make_scenario(seed=seed)
+    forecaster = forecast_mod.Forecaster(scenario.field)
+    rng = random.Random(seed)
+    t = 0.0
+    last_observed = {}
+    while t <= observe_until:
+        forecaster.observe(t, rng)
+        last_observed = {
+            link.id: scenario.field.sample(link.id, t, rng)
+            for link in scenario.links
+        }
+        t += step
+    return scenario, forecaster, rng, observe_until, last_observed
+
+
+def _fmt_path(path_nodes):
+    return " -> ".join(str(n) for n in path_nodes)
+
+
+def cmd_demo(args):
+    weather, forecast_mod, routing, _sim = _load_core()
+    scenario, forecaster, _rng, t_now, last_observed = _observed_forecaster(
+        weather, forecast_mod, args.seed
+    )
+    horizon = 60.0
+    predicted = forecaster.predict_all(t_now, horizon)
+
+    nodes = sorted(scenario.nodes)
+    src, dst = nodes[0], nodes[-1]
+
+    print("Latency Weather demo (synthetic weather, seed=%d)" % args.seed)
+    print(
+        "Forecast issued_at=%.0fs valid_at=%.0fs horizon=%.0fs method=%s"
+        % (t_now, t_now + horizon, horizon, METHOD)
+    )
+    worst = sorted(predicted.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    print("Most congested links forecast:")
+    for link_id, ms in worst:
+        print("  %-16s predicted_ms=%7.2f  (last observed %7.2f)"
+              % (link_id, ms, last_observed.get(link_id, float("nan"))))
+
+    print("Route %s -> %s:" % (src, dst))
+    for label, weights in (("reactive", last_observed), ("forecast", predicted)):
+        path_nodes, path_links, cost = routing.dijkstra(
+            scenario.nodes, scenario.links, weights, src, dst
+        )
+        true_cost = routing.route_cost(scenario.field, path_links, t_now)
+        print("  %-9s %-40s weighted=%7.2f ms  true=%7.2f ms"
+              % (label, _fmt_path(path_nodes), cost, true_cost))
+    return 0
+
+
+def cmd_forecast(args):
+    weather, forecast_mod, _routing, _sim = _load_core()
+    scenario, forecaster, _rng, t_now, last_observed = _observed_forecaster(
+        weather, forecast_mod, args.seed
+    )
+    horizon = float(args.horizon)
+    predicted = forecaster.predict_all(t_now, horizon)
+    by_id = {link.id: link for link in scenario.links}
+
+    print("Latency Weather forecast (synthetic weather, seed=%d)" % args.seed)
+    print("issued_at=%.0fs valid_at=%.0fs horizon=%.0fs method=%s"
+          % (t_now, t_now + horizon, horizon, METHOD))
+    print("%-16s %-14s %12s %12s" % ("link", "endpoints", "observed_ms", "predicted_ms"))
+    for link_id, ms in sorted(predicted.items(), key=lambda kv: kv[1], reverse=True):
+        link = by_id.get(link_id)
+        endpoints = "%s-%s" % (link.a, link.b) if link is not None else "?"
+        print("%-16s %-14s %12.2f %12.2f"
+              % (link_id, endpoints, last_observed.get(link_id, float("nan")), ms))
+    return 0
+
+
+def cmd_bench(args):
+    _weather, _forecast_mod, _routing, sim = _load_core()
+    results = sim.run_benchmark(
+        seed=args.seed, duration=args.duration, step=args.step
+    )
+
+    out_dir = REPO_ROOT / "bench"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "results.json"
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(results, fh, indent=2, sort_keys=True)
+        fh.write("\n")
+
+    print("Latency Weather benchmark (synthetic weather, seed=%s, duration=%ss, "
+          "n_routes=%s)" % (results.get("seed", args.seed),
+                            results.get("duration", args.duration),
+                            results.get("n_routes", "?")))
+    print("\nRouting (true cost):")
+    print("%-12s %12s %12s" % ("strategy", "mean_ms", "p95_ms"))
+    routing_results = results.get("routing", {})
+    for name in ("reactive", "forecast", "oracle"):
+        row = routing_results.get(name)
+        if row is None:
+            continue
+        print("%-12s %12.2f %12.2f" % (name, row.get("mean_ms", float("nan")),
+                                       row.get("p95_ms", float("nan"))))
+    for name, row in sorted(routing_results.items()):
+        if name not in ("reactive", "forecast", "oracle"):
+            print("%-12s %12.2f %12.2f" % (name, row.get("mean_ms", float("nan")),
+                                           row.get("p95_ms", float("nan"))))
+
+    print("\nForecast skill vs persistence (negative skill is reported as-is):")
+    print("%-10s %12s %18s %10s" % ("horizon_s", "mae", "mae_persistence", "skill"))
+    skill_results = results.get("forecast_skill", {})
+    for horizon in sorted(skill_results, key=lambda h: float(h)):
+        row = skill_results[horizon]
+        print("%-10s %12.2f %18.2f %10.3f"
+              % (horizon, row.get("mae", float("nan")),
+                 row.get("mae_persistence", float("nan")),
+                 row.get("skill", float("nan"))))
+
+    print("\nWrote %s" % out_path)
+    return 0
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="weather",
+        description="Latency Weather: forecast synthetic link congestion "
+                    "and route by the forecast. See SPEC.md.",
+    )
+    sub = parser.add_subparsers(dest="command", metavar="command")
+    sub.required = True
+
+    p_demo = sub.add_parser(
+        "demo", help="short printed forecast + route comparison")
+    p_demo.add_argument("--seed", type=int, default=42,
+                        help="scenario seed (default 42)")
+    p_demo.set_defaults(func=cmd_demo)
+
+    p_bench = sub.add_parser(
+        "bench",
+        help="run the benchmark, write bench/results.json, print a table")
+    p_bench.add_argument("--seed", type=int, default=42,
+                         help="benchmark seed (default 42)")
+    p_bench.add_argument("--duration", type=float, default=600.0,
+                         help="simulated duration in seconds (default 600)")
+    p_bench.add_argument("--step", type=float, default=10.0,
+                         help="observation step in seconds (default 10)")
+    p_bench.set_defaults(func=cmd_bench)
+
+    p_forecast = sub.add_parser(
+        "forecast", help="print the current map forecast")
+    p_forecast.add_argument("--seed", type=int, default=42,
+                            help="scenario seed (default 42)")
+    p_forecast.add_argument("--horizon", type=float, default=60.0,
+                            help="forecast horizon in seconds (default 60)")
+    p_forecast.set_defaults(func=cmd_forecast)
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)  # argparse exits 2 on usage error
+
+    # Validate numeric options as usage errors (exit 2), not runtime errors.
+    if getattr(args, "duration", 1.0) <= 0:
+        parser.error("--duration must be positive")
+    if getattr(args, "step", 1.0) <= 0:
+        parser.error("--step must be positive")
+    if getattr(args, "horizon", 1.0) <= 0:
+        parser.error("--horizon must be positive")
+
+    try:
+        return args.func(args)
+    except CoreUnavailable as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    except (ValueError, OSError) as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
